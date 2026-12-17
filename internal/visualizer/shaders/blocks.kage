@@ -1,0 +1,149 @@
+package main
+
+var Time float
+var SceneSize vec2
+
+var Eye vec3
+var Right vec3
+var Up vec3
+var Forward vec3
+var Focal float
+
+var Presence float
+var Brilliance float
+var Air float
+var Warmth float
+var Brightness float
+var Sharpness float
+
+var BaseColor1 vec3
+var BaseColor2 vec3
+var FogColor vec3
+var CoolCore vec3
+var CoolEdge vec3
+var WarmCore vec3
+var WarmEdge vec3
+var RippleColor vec3
+var GlowIntensity float
+
+func rotateByQuatConj(v vec3, q vec4) vec3 {
+	// Conjugate of unit quaternion q = (x, y, z, w) is (-x, -y, -z, w)
+	u := -q.xyz
+	s := q.w
+	return 2.0*dot(u, v)*u + (s*s-dot(u, u))*v + 2.0*s*cross(u, v)
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	// Instance payload:
+	// [0..2]=worldCenter, [3..5]=halfExtents, [6..9]=quat(x,y,z,w),
+	// [10]=kind (0=block, 1=meteor, 2=particle), [11]=pulseOrAlpha,
+	// [12]=rnd, [13]=centerDist, [14..15]=rectOrigin(x,y)
+	screenPos := vec2(instanceData(14), instanceData(15)) + pos
+	uv := (screenPos - 0.5*SceneSize) / max(1.0, SceneSize.y)
+	rd := normalize(Forward*Focal + Right*uv.x - Up*uv.y)
+	ro := Eye
+
+	center := vec3(instanceData(0), instanceData(1), instanceData(2))
+	halfExt := vec3(instanceData(3), instanceData(4), instanceData(5))
+	q := vec4(instanceData(6), instanceData(7), instanceData(8), instanceData(9))
+	kind := instanceData(10)
+	pulse := instanceData(11)
+	rnd := instanceData(12)
+	centerDist := instanceData(13)
+
+	roLocal := rotateByQuatConj(ro-center, q)
+	rdLocal := rotateByQuatConj(rd, q)
+
+	invD := vec3(1e9, 1e9, 1e9)
+	if abs(rdLocal.x) > 1e-6 {
+		invD.x = 1.0 / rdLocal.x
+	}
+	if abs(rdLocal.y) > 1e-6 {
+		invD.y = 1.0 / rdLocal.y
+	}
+	if abs(rdLocal.z) > 1e-6 {
+		invD.z = 1.0 / rdLocal.z
+	}
+
+	t1 := (-halfExt - roLocal) * invD
+	t2 := (halfExt - roLocal) * invD
+	tLo := min(t1, t2)
+	tHi := max(t1, t2)
+	tMin := max(max(tLo.x, tLo.y), tLo.z)
+	tMax := min(min(tHi.x, tHi.y), tHi.z)
+	if tMax < max(tMin, 0.0) {
+		discard()
+		return vec4(0.0)
+	}
+
+	themeLum := dot(FogColor, vec3(0.299, 0.587, 0.114))
+	fbIsLight := smoothstep(0.45, 0.62, themeLum)
+
+	if kind >= 1.5 {
+		// Particle
+		col := mix(vec3(1.0), vec3(0.08, 0.10, 0.12), fbIsLight)
+		a := clamp(pulse, 0.0, 1.0)
+		return vec4(col*a, a)
+	}
+	if kind >= 0.5 {
+		// Meteor
+		col := mix(vec3(1.0), vec3(0.08, 0.10, 0.12), fbIsLight)
+		return vec4(col, 1.0)
+	}
+
+	hitLocal := roLocal + rdLocal*max(tMin, 0.0)
+	// Face UV in [0..1]
+	absN := abs(hitLocal / max(vec3(0.0001), halfExt))
+	faceUv := vec2(0.5)
+	if absN.x >= absN.y && absN.x >= absN.z {
+		faceUv = (hitLocal.yz/max(vec2(0.0001), halfExt.yz))*0.5 + 0.5
+	} else if absN.y >= absN.x && absN.y >= absN.z {
+		faceUv = (hitLocal.xz/max(vec2(0.0001), halfExt.xz))*0.5 + 0.5
+	} else {
+		faceUv = (hitLocal.xy/max(vec2(0.0001), halfExt.xy))*0.5 + 0.5
+	}
+
+	vRippleAnimX := pulse * 0.8
+	normElev := clamp(pulse*2.5, 0.0, 1.0)
+	warmBlend := smoothstep(0.0, 1.0, Warmth*1.5+(0.5-centerDist/80.0))
+	zoneCore := mix(CoolCore, WarmCore, warmBlend)
+	zoneEdge := mix(CoolEdge, WarmEdge, warmBlend)
+	targetGlow := mix(zoneCore, zoneEdge, fract(rnd*11.0))
+	distFade := 1.0 - smoothstep(40.0, 75.0, centerDist)
+	brightCool := mix(CoolCore, vec3(1.0), 0.24)
+	targetGlow = mix(targetGlow, brightCool, Brightness*0.3)
+	targetGlow = mix(targetGlow, RippleColor, 0.78)
+
+	currentGlow := mix(BaseColor2, targetGlow, clamp(normElev+0.35, 0.0, 1.0)) *
+		mix(GlowIntensity, 1.0, fbIsLight) * distFade
+	currentGlow = mix(currentGlow, RippleColor, vRippleAnimX)
+
+	topIntensity := smoothstep(0.0, 0.35, normElev+0.2)
+	twinkleFalloff := smoothstep(60.0, 30.0, centerDist)
+	twinkleMult := mix(twinkleFalloff, 1.0, smoothstep(0.01, 0.1, normElev))
+	finalColor := mix(BaseColor2, currentGlow, topIntensity)
+
+	edgeX := smoothstep(0.08, 0.01, faceUv.x) + smoothstep(0.92, 0.99, faceUv.x)
+	edgeY := smoothstep(0.08, 0.01, faceUv.y) + smoothstep(0.92, 0.99, faceUv.y)
+	edge := min(edgeX+edgeY, 1.0)
+	finalColor = mix(finalColor+currentGlow*edge*0.8*(topIntensity+0.3), mix(finalColor, RippleColor, edge*0.65), fbIsLight)
+
+	flashChance := smoothstep(0.3, 1.0, Presence)
+	if fract(rnd*53.0) > 0.98-flashChance*0.1 {
+		flashSync := sin(Time*40.0+rnd*100.0)*0.5 + 0.5
+		flashAmt := flashSync * Presence * (1.0 + Sharpness*2.0) * twinkleMult
+		finalColor = mix(finalColor+RippleColor*flashAmt, mix(finalColor, RippleColor, clamp(flashAmt*0.85, 0.0, 0.92)), fbIsLight)
+	}
+	if edge > 0.5 && fract(rnd*89.0+Time*2.0) > 0.98 {
+		sparkAmt := Brilliance * 3.0 * twinkleMult
+		finalColor = mix(finalColor+RippleColor*sparkAmt, mix(finalColor, RippleColor, clamp(sparkAmt*0.75, 0.0, 0.92)), fbIsLight)
+	}
+	finalColor = mix(finalColor+RippleColor*vRippleAnimX*0.6, mix(finalColor, RippleColor, clamp(vRippleAnimX*0.85, 0.0, 0.88)), fbIsLight)
+
+	aerialFog := smoothstep(30.0, 65.0, centerDist)
+	finalColor = mix(finalColor, mix(BaseColor1, BaseColor2, 0.4), aerialFog*0.35)
+	alphaFade := clamp(1.0-smoothstep(55.0, 78.0, centerDist), 0.0, 1.0)
+	finalColor = mix(finalColor, FogColor, (1.0-alphaFade)*0.45)
+	finalColor = clamp(finalColor, 0.0, 1.0)
+	return vec4(finalColor*alphaFade, alphaFade)
+}

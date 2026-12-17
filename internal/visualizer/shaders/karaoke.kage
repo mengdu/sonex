@@ -1,0 +1,13 @@
+package main
+
+var Progress float
+var BaseColor vec4
+var ActiveColor vec4
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	sz := max(vec2(1.0), rectSize())
+	x := clamp(pos.x/sz.x, 0.0, 1.0)
+	t := smoothstep(x-0.04, x+0.04, Progress)
+	c := mix(BaseColor, ActiveColor, t)
+	return vec4(c.rgb*c.a, c.a)
+}

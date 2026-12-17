@@ -1,0 +1,28 @@
+{
+  "name": "Sonex",
+  "identifier": "dev.sonex.app",
+  "version": "0.1.0",
+  "main": "./cmd",
+  "out": "dist",
+  "fileAssociations": [
+    { "name": "WAV Audio", "ext": ["wav"], "mimeType": "audio/wav" },
+    { "name": "MP3 Audio", "ext": ["mp3"], "mimeType": "audio/mpeg" },
+    { "name": "FLAC Audio", "ext": ["flac"], "mimeType": "audio/flac" },
+    { "name": "MPEG-4 Audio", "ext": ["m4a", "mp4"], "mimeType": "audio/mp4" },
+    { "name": "AAC Audio", "ext": ["aac"], "mimeType": "audio/aac" },
+    { "name": "Ogg Vorbis Audio", "ext": ["ogg"], "mimeType": "audio/ogg" },
+    { "name": "AIFF Audio", "ext": ["aiff", "aif"], "mimeType": "audio/aiff" },
+    { "name": "LRC Lyrics", "ext": ["lrc"], "mimeType": "text/plain" }
+  ],
+  "macos": {
+    "minimumSystemVersion": "13.0",
+    "infoPlist": {
+      "NSMicrophoneUsageDescription": "Sonex uses the microphone to drive the real-time 3D spectrum visualizer.",
+      "NSAudioCaptureUsageDescription": "Sonex captures system audio to visualize currently playing desktop music."
+    }
+  },
+  "updates": {
+    "publicKey": "gh/Tyecnc6EhnLoQIblnpqv4RgLl8yvKfMOQjLlqW2E=",
+    "github": "mengdu/sonex"
+  }
+}

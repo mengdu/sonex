@@ -1,0 +1,459 @@
+package main
+
+var Time float
+var GridSize float
+var TerrainSize float
+var MaxElev float
+var MaxActiveH float
+var PlatterCos float
+var PlatterSin float
+
+var Eye vec3
+var Right vec3
+var Up vec3
+var Forward vec3
+var Focal float
+
+var Presence float
+var Brilliance float
+var Air float
+var Warmth float
+var Brightness float
+var Sharpness float
+
+var BaseColor1 vec3
+var BaseColor2 vec3
+var FogColor vec3
+var CoolCore vec3
+var CoolEdge vec3
+var WarmCore vec3
+var WarmEdge vec3
+var RippleColor vec3
+var GlowIntensity float
+
+var Dispersion float
+var DispersionZone float
+var TopBlurZone float
+var BottomBlurZone float
+
+var HasCover float
+var CoverPulse float
+
+var RipplePosTime [10]vec4
+var RippleMeta [10]vec4
+
+func random(st vec2) float {
+	return fract(sin(dot(st, vec2(12.9898, 78.233))) * 43758.5453123)
+}
+
+func mod289v3(x vec3) vec3 {
+	return x - floor(x*(1.0/289.0))*289.0
+}
+
+func permute(x vec3) vec3 {
+	return mod289v3(((x*34.0)+1.0)*x)
+}
+
+func snoise(v vec2) float {
+	C := vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439)
+	i := floor(v + dot(v, C.yy))
+	x0 := v - i + dot(i, C.xx)
+	i1 := vec2(0.0, 1.0)
+	if x0.x > x0.y {
+		i1 = vec2(1.0, 0.0)
+	}
+	x12 := x0.xyxy + C.xxzz
+	x12.xy -= i1
+	i = i - floor(i*(1.0/289.0))*289.0
+	p := permute(permute(i.y+vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0))
+	m := max(0.5-vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), vec3(0.0))
+	m = m * m
+	m = m * m
+	x := 2.0*fract(p*C.www) - 1.0
+	h := abs(x) - 0.5
+	ox := floor(x + 0.5)
+	a0 := x - ox
+	m *= 1.79284291400159 - 0.85373472095314*(a0*a0+h*h)
+	g := vec3(
+		a0.x*x0.x+h.x*x0.y,
+		a0.y*x12.x+h.y*x12.y,
+		a0.z*x12.z+h.z*x12.w,
+	)
+	return 130.0 * dot(m, g)
+}
+
+func rotXZ(v vec2, c, s float) vec2 {
+	return vec2(v.x*c-v.y*s, v.x*s+v.y*c)
+}
+
+func shadePillar(pos2D vec2, elev float, isTop bool, pUv vec2, relY float, screenY float) vec4 {
+	distFromTop := 1.0 - relY
+	rnd := random(pos2D)
+	centerDist := length(pos2D)
+	normElevation := clamp(elev/8.0, 0.0, 1.0)
+
+	// Evaluate ripples only on hit pillar
+	ripNormal := 0.0
+	ripWhite := 0.0
+	ripPrism := vec3(0.0)
+	dispShift := Dispersion * 2.6
+	for i := 0; i < 10; i++ {
+		if RippleMeta[i].x > 0.5 {
+			dist := length(pos2D - RipplePosTime[i].xy)
+			timeSince := max(0.0, Time-RipplePosTime[i].z)
+			curSpeed := 15.0
+			curWidth := 3.0
+			curFadeDist := 15.0
+			if RippleMeta[i].y > 0.5 {
+				curSpeed = 20.0
+				curWidth = 1.0
+				curFadeDist = 8.0
+			}
+			waveRadius := timeSince * curSpeed
+			d := dist - waveRadius
+			rippleWave := exp(-d*d/curWidth)
+			fade := exp(-waveRadius / curFadeDist)
+			rPulse := rippleWave * fade * RipplePosTime[i].w
+			if RippleMeta[i].y > 0.5 {
+				ripWhite += rPulse
+			} else {
+				ripNormal += rPulse
+			}
+			if Dispersion > 0.001 {
+				dR := d - dispShift
+				dB := d + dispShift
+				prismWidth := max(curWidth*1.15, 1.4)
+				wR := exp(-dR * dR / prismWidth)
+				wG := rippleWave
+				wB := exp(-dB * dB / prismWidth)
+				ripPrism += vec3(wR, wG, wB) * fade * RipplePosTime[i].w
+			}
+		}
+	}
+	vRip := vec2(clamp(ripNormal, 0.0, 1.0), clamp(ripWhite, 0.0, 1.0))
+	vPrism := clamp(ripPrism, 0.0, 1.0)
+
+	warmBlend := smoothstep(0.0, 1.0, Warmth*1.5+(0.5-centerDist/80.0))
+	zoneCore := mix(CoolCore, WarmCore, warmBlend)
+	zoneEdge := mix(CoolEdge, WarmEdge, warmBlend)
+	targetGlow := mix(zoneCore, zoneEdge, fract(rnd*11.0))
+	distFade := 1.0 - smoothstep(40.0, 75.0, centerDist)
+	brightCool := mix(CoolCore, vec3(1.0), 0.24)
+	targetGlow = mix(targetGlow, brightCool, Brightness*0.6)
+
+	currentGlow := mix(BaseColor2, targetGlow, normElevation) * GlowIntensity * distFade
+	currentGlow = mix(currentGlow, RippleColor, vRip.x)
+	currentGlow = mix(currentGlow, vec3(1.0), vRip.y)
+
+	bodyColor := mix(BaseColor1, BaseColor2, relY*distFade)
+	finalColor := vec3(0.0)
+
+	themeLum := dot(FogColor, vec3(0.299, 0.587, 0.114))
+	isLight := smoothstep(0.45, 0.62, themeLum)
+
+	if isTop {
+		topIntensity := smoothstep(0.0, 0.4, normElevation)
+		twinkleDistFalloff := smoothstep(60.0, 30.0, centerDist)
+		twinkleMult := mix(twinkleDistFalloff, 1.0, smoothstep(0.01, 0.1, normElevation))
+		if fract(rnd*31.0) > 0.95 && normElevation < 0.1 {
+			topIntensity += Air * 2.0 * twinkleMult
+		}
+		finalColor = mix(BaseColor2, currentGlow, clamp(topIntensity, 0.0, 1.5))
+
+		edgeX := smoothstep(0.05, 0.01, pUv.x) + smoothstep(0.95, 0.99, pUv.x)
+		edgeY := smoothstep(0.05, 0.01, pUv.y) + smoothstep(0.95, 0.99, pUv.y)
+		edge := min(edgeX+edgeY, 1.0)
+		finalColor += currentGlow * edge * 0.8 * (topIntensity + 0.3)
+
+		sparkleTint := mix(mix(RippleColor, vec3(1.0), 0.25), RippleColor, isLight)
+		flashChance := smoothstep(0.3, 1.0, Presence)
+		if fract(rnd*53.0) > 0.98-flashChance*0.1 {
+			flashSync := sin(Time*40.0+rnd*100.0)*0.5 + 0.5
+			flashAmt := flashSync * Presence * (1.0 + Sharpness*2.0) * twinkleMult
+			darkSpark := finalColor + sparkleTint*flashAmt
+			lightSpark := mix(finalColor, sparkleTint, clamp(flashAmt*0.85, 0.0, 0.92))
+			finalColor = mix(darkSpark, lightSpark, isLight)
+		}
+		if edge > 0.5 && fract(rnd*89.0+Time*2.0) > 0.98 {
+			sparkAmt := Brilliance * 3.0 * twinkleMult
+			darkMicro := finalColor + sparkleTint*sparkAmt
+			lightMicro := mix(finalColor, sparkleTint, clamp(sparkAmt*0.75, 0.0, 0.92))
+			finalColor = mix(darkMicro, lightMicro, isLight)
+		}
+	} else {
+		verticalFalloff := mix(1.0, 3.0, Sharpness)
+		sideGlow := smoothstep(0.5/verticalFalloff, 0.0, distFromTop) * normElevation
+		if normElevation < 0.02 {
+			sideGlow = 0.0
+		}
+		finalColor = mix(bodyColor, currentGlow, clamp(sideGlow*1.5, 0.0, 1.5))
+		rimGlow := smoothstep(0.03, 0.0, distFromTop) * normElevation
+		finalColor += currentGlow * rimGlow
+	}
+
+	origPulseAdd := RippleColor*vRip.x*0.72 + mix(RippleColor, vec3(1.0), 0.55)*vRip.y*1.1
+	lightPulseAlpha := clamp(vRip.x*0.85+vRip.y*0.92, 0.0, 0.88)
+	lightPulseColor := mix(RippleColor, vec3(0.08, 0.10, 0.14), vRip.y*0.25)
+	lightPulseBase := mix(finalColor, lightPulseColor, lightPulseAlpha)
+
+	if Dispersion > 0.001 {
+		reach := clamp(DispersionZone, 0.05, 1.0)
+		effTop := TopBlurZone * reach
+		effBottom := BottomBlurZone * reach
+		topMask := 0.0
+		if effTop > 0.001 {
+			topMask = smoothstep(1.0-effTop, 1.0, screenY)
+		}
+		bottomMask := 0.0
+		if effBottom > 0.001 {
+			bottomMask = smoothstep(effBottom, 0.0, screenY)
+		}
+		prismAmount := clamp(max(topMask, bottomMask), 0.0, 1.0) * Dispersion
+		if prismAmount > 0.001 {
+			darkPrismAdd := vec3(1.0, 0.28, 0.16)*vPrism.r*1.15 +
+				vec3(0.22, 1.0, 0.58)*vPrism.g*0.95 +
+				vec3(0.18, 0.58, 1.0)*vPrism.b*1.15
+			pSum := clamp(vPrism.r+vPrism.g+vPrism.b, 0.0, 1.0)
+			lightPrismTarget := (vec3(0.92, 0.30, 0.26)*vPrism.r +
+				vec3(0.18, 0.72, 0.52)*vPrism.g +
+				vec3(0.22, 0.48, 0.92)*vPrism.b) / max(0.001, vPrism.r+vPrism.g+vPrism.b)
+
+			darkFinal := finalColor + mix(origPulseAdd, darkPrismAdd, prismAmount)
+			lightFinal := mix(lightPulseBase, lightPrismTarget, clamp(pSum*prismAmount*0.85, 0.0, 0.85))
+			finalColor = mix(darkFinal, lightFinal, isLight)
+		} else {
+			finalColor = mix(finalColor+origPulseAdd, lightPulseBase, isLight)
+		}
+	} else {
+		finalColor = mix(finalColor+origPulseAdd, lightPulseBase, isLight)
+	}
+
+	aerialFog := smoothstep(30.0, 65.0, centerDist)
+	atmospheric := mix(BaseColor1, BaseColor2, 0.4)
+	finalColor = mix(finalColor, atmospheric, aerialFog*0.35)
+
+	alphaFade := 1.0 - smoothstep(55.0, 78.0, centerDist)
+	alphaBlend := 1.0 - alphaFade
+	finalColor = mix(finalColor, FogColor, alphaBlend*0.45)
+
+	return vec4(clamp(finalColor, 0.0, 2.0), clamp(alphaFade, 0.0, 1.0))
+}
+
+func sampleCoverBackdrop(ro, rd vec3) vec4 {
+	if HasCover < 0.5 {
+		return vec4(0.0)
+	}
+	// Plane at (110, 24, -110), rotated -PI/4 around Y -> normal (-0.707107, 0, 0.707107)
+	pCenter := vec3(110.0, 24.0, -110.0)
+	pNormal := vec3(-0.70710678, 0.0, 0.70710678)
+	denom := dot(rd, pNormal)
+	if abs(denom) < 1e-4 {
+		return vec4(0.0)
+	}
+	t := dot(pCenter-ro, pNormal) / denom
+	if t <= 0.0 {
+		return vec4(0.0)
+	}
+	hit := ro + rd*t - pCenter
+	uAxis := vec3(0.70710678, 0.0, 0.70710678)
+	u := dot(hit, uAxis)/140.0 + 0.5
+	v := hit.y/140.0 + 0.5
+	if u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 {
+		return vec4(0.0)
+	}
+	vUv := vec2(u, v)
+	puv := (vUv-0.5)*(1.0-CoverPulse*0.04) + 0.5
+	texSz := image1Size()
+	if texSz.x <= 0.0 || texSz.y <= 0.0 {
+		return vec4(0.0)
+	}
+	sampUv := vec2(puv.x, 1.0-puv.y) * texSz
+	texCol := image1Sample(sampUv)
+	if texCol.a > 0.001 {
+		texCol.rgb /= texCol.a
+	}
+	gray := dot(texCol.rgb, vec3(0.299, 0.587, 0.114))
+	lowSat := mix(vec3(gray), texCol.rgb, 0.25)
+	col := mix(vec3(1.0), lowSat, 0.55)
+	radialMask := 1.0 - smoothstep(0.0, 0.5, length(vUv-0.5))
+	horizonMask := smoothstep(0.05, 0.45, vUv.y)
+	n := snoise(vUv*4.0+Time*0.2)*0.5 + 0.5
+	noiseMask := mix(0.4, 1.0, n)
+	alpha := 0.5 * radialMask * horizonMask * noiseMask
+	col *= 1.0 + CoverPulse*0.8
+	return vec4(col, alpha)
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	size := rectSize()
+	uv := (pos - 0.5*size) / max(1.0, size.y)
+	screenY := clamp(1.0-pos.y/max(1.0, size.y), 0.0, 1.0)
+
+	rdWorld := normalize(Forward*Focal + Right*uv.x - Up*uv.y)
+	roWorld := Eye
+
+	// Transform ray into platter-local space (rotate XZ by -PlatterAngle)
+	roXZ := rotXZ(roWorld.xz, PlatterCos, -PlatterSin)
+	rdXZ := rotXZ(rdWorld.xz, PlatterCos, -PlatterSin)
+	ro := vec3(roXZ.x, roWorld.y, roXZ.y)
+	rd := normalize(vec3(rdXZ.x, rdWorld.y, rdXZ.y))
+
+	spacing := TerrainSize / max(1.0, GridSize)
+	gridMin := -TerrainSize*0.5 - 0.5*spacing
+	gridMax := gridMin + TerrainSize
+
+	// Intersect ray with terrain bounding box [gridMin..gridMax] x [0..MaxActiveH]
+	invD := vec3(
+		1e9,
+		1e9,
+		1e9,
+	)
+	if abs(rd.x) > 1e-6 {
+		invD.x = 1.0 / rd.x
+	}
+	if abs(rd.y) > 1e-6 {
+		invD.y = 1.0 / rd.y
+	}
+	if abs(rd.z) > 1e-6 {
+		invD.z = 1.0 / rd.z
+	}
+
+	bMin := vec3(gridMin, 0.0, gridMin)
+	bMax := vec3(gridMax, MaxActiveH, gridMax)
+	t1 := (bMin - ro) * invD
+	t2 := (bMax - ro) * invD
+	tLo := min(t1, t2)
+	tHi := max(t1, t2)
+	tMin := max(max(tLo.x, tLo.y), tLo.z)
+	tMax := min(min(tHi.x, tHi.y), tHi.z)
+
+	accumRGB := vec3(0.0)
+	accumA := 0.0
+
+	if tMax > max(tMin, 0.0) {
+		tStart := max(tMin, 0.001)
+		pStart := ro + rd*tStart
+		gMaxInt := int(GridSize)
+
+		gx := (pStart.x - gridMin) / spacing
+		gz := (pStart.z - gridMin) / spacing
+		ix := clamp(int(floor(gx)), 0, gMaxInt-1)
+		iz := clamp(int(floor(gz)), 0, gMaxInt-1)
+
+		stepX := 1
+		if rd.x < 0.0 {
+			stepX = -1
+		}
+		stepZ := 1
+		if rd.z < 0.0 {
+			stepZ = -1
+		}
+
+		tNextX := 1e9
+		tDeltaX := 1e9
+		if abs(rd.x) > 1e-6 {
+			borderX := gridMin + float(ix)*spacing
+			if stepX > 0 {
+				borderX = gridMin + float(ix+1)*spacing
+			}
+			tNextX = tStart + (borderX-pStart.x)*invD.x
+			tDeltaX = abs(spacing * invD.x)
+		}
+
+		tNextZ := 1e9
+		tDeltaZ := 1e9
+		if abs(rd.z) > 1e-6 {
+			borderZ := gridMin + float(iz)*spacing
+			if stepZ > 0 {
+				borderZ = gridMin + float(iz+1)*spacing
+			}
+			tNextZ = tStart + (borderZ-pStart.z)*invD.z
+			tDeltaZ = abs(spacing * invD.z)
+		}
+
+		tCur := tStart
+		for step := 0; step < 220; step++ {
+			if ix < 0 || ix >= gMaxInt || iz < 0 || iz >= gMaxInt {
+				break
+			}
+			tExit := min(min(tNextX, tNextZ), tMax)
+			yA := ro.y + rd.y*tCur
+			yB := ro.y + rd.y*tExit
+			yLow := min(yA, yB)
+			yHigh := max(yA, yB)
+
+			if yLow <= MaxActiveH && yHigh >= 0.0 {
+				raw := image0At(vec2(float(ix)+0.5, float(iz)+0.5))
+				elev := (raw.r*255.0 + raw.g) * (MaxElev / 255.0)
+				pillarTop := 1.0 + elev
+
+				if yLow <= pillarTop {
+					cx := gridMin + (float(ix)+0.5)*spacing
+					cz := gridMin + (float(iz)+0.5)*spacing
+					halfW := spacing * mix(0.42857, 0.496, smoothstep(85.0, 180.0, tCur))
+					pMin := vec3(cx-halfW, 0.0, cz-halfW)
+					pMax := vec3(cx+halfW, pillarTop, cz+halfW)
+
+					pt1 := (pMin - ro) * invD
+					pt2 := (pMax - ro) * invD
+					ptLo := min(pt1, pt2)
+					ptHi := max(pt1, pt2)
+					ptMin := max(max(ptLo.x, ptLo.y), ptLo.z)
+					ptMax := min(min(ptHi.x, ptHi.y), ptHi.z)
+
+					if ptMax >= max(ptMin, 0.0) {
+						hitT := max(ptMin, 0.0)
+						hitPos := ro + rd*hitT
+						isTop := false
+						if ptLo.y >= ptLo.x && ptLo.y >= ptLo.z && rd.y < 0.0 {
+							isTop = true
+						}
+						if hitPos.y >= pillarTop-0.002 && rd.y <= 0.0 {
+							isTop = true
+						}
+						pUv := clamp((hitPos.xz-vec2(cx-halfW, cz-halfW))/(2.0*halfW), 0.0, 1.0)
+						relY := clamp(hitPos.y/max(0.001, pillarTop), 0.0, 1.0)
+
+						shaded := shadePillar(vec2(cx, cz), elev, isTop, pUv, relY, screenY)
+						// Distance fog matching MapScene's THREE.Fog(uBaseColor1, 30, 95) scaled subtly
+						worldDist := hitT
+						fogAmt := smoothstep(75.0, 210.0, worldDist)
+						rgb := mix(shaded.rgb, FogColor, fogAmt*0.55)
+						a := shaded.a * (1.0 - fogAmt*0.35)
+						accumRGB += (1.0 - accumA) * rgb * a
+						accumA += (1.0 - accumA) * a
+						if accumA >= 0.985 {
+							break
+						}
+					}
+				}
+			}
+
+			if tNextX < tNextZ {
+				tCur = tNextX
+				tNextX += tDeltaX
+				ix += stepX
+			} else {
+				tCur = tNextZ
+				tNextZ += tDeltaZ
+				iz += stepZ
+			}
+			if tCur > tMax {
+				break
+			}
+			yNext := ro.y + rd.y*tCur
+			if (rd.y > 0.0 && yNext > MaxActiveH) || (rd.y < 0.0 && yNext < 0.0) {
+				break
+			}
+		}
+	}
+
+	bg := FogColor
+	cov := sampleCoverBackdrop(roWorld, rdWorld)
+	if cov.a > 0.001 {
+		bg = mix(bg, cov.rgb, cov.a)
+	}
+
+	outRGB := accumRGB + (1.0-accumA)*bg
+	return vec4(clamp(outRGB, 0.0, 1.0), 1.0)
+}

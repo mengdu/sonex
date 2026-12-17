@@ -1,0 +1,56 @@
+package main
+
+var Time float
+var OpticalEnabled float
+var TopZone float
+var BottomZone float
+var TopBlurAmt float
+var BottomBlurAmt float
+var EdgeSoftness float
+var Vignette float
+var Grain float
+
+func hash12(p vec2) float {
+	p3 := fract(p.xyx * 0.1031)
+	p3 += dot(p3, p3.yzx+33.33)
+	return fract((p3.x + p3.y) * p3.z)
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	size := max(vec2(1.0), rectSize())
+	uv := pos / size
+	src := image0Size()
+	blurSz := image1Size()
+
+	sharp := image0Sample(uv * src).rgb
+	col := sharp
+
+	if OpticalEnabled > 0.5 {
+		blurred := image1Sample(uv * blurSz).rgb
+		soft := clamp(EdgeSoftness, 0.1, 1.0)
+		topMask := 0.0
+		if TopZone > 0.001 && TopBlurAmt > 0.001 {
+			topMask = smoothstep(TopZone, TopZone*(1.0-soft)*0.4, uv.y) * TopBlurAmt
+		}
+		botMask := 0.0
+		if BottomZone > 0.001 && BottomBlurAmt > 0.001 {
+			botMask = smoothstep(1.0-BottomZone, 1.0-BottomZone*(1.0-soft)*0.4, uv.y) * BottomBlurAmt
+		}
+		blurMix := clamp(max(topMask, botMask), 0.0, 1.0)
+		col = mix(sharp, blurred, blurMix)
+	}
+
+	if Vignette > 0.001 {
+		d := uv - vec2(0.5, 0.48)
+		r := length(d * vec2(1.0, 1.12))
+		vig := smoothstep(0.38, 0.86, r) * Vignette
+		col *= 1.0 - clamp(vig, 0.0, 0.88)
+	}
+
+	if Grain > 0.001 {
+		n := hash12(dst.xy+fract(Time)*131.0) - 0.5
+		col += n * Grain * 0.35
+	}
+
+	return vec4(clamp(col, 0.0, 1.0), 1.0)
+}

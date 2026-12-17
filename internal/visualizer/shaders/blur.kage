@@ -1,0 +1,14 @@
+package main
+
+var Dir vec2
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	src := image0Size()
+	uv := pos / max(vec2(1.0), rectSize())
+	at := uv * src
+
+	acc := image0Sample(at) * 0.227027
+	acc += (image0Sample(at+Dir*1.3846) + image0Sample(at-Dir*1.3846)) * 0.316216
+	acc += (image0Sample(at+Dir*3.2308) + image0Sample(at-Dir*3.2308)) * 0.070270
+	return acc
+}
